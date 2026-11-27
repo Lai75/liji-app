@@ -95,8 +95,10 @@ function recurringDue(mk){
     return !txns.some(t=>t.id===`rec-${r.id}-${mk}`);
   }).map(r=>({r, idx:recIndex(r, mk)}));
 }
+let editingPlanId = null; // 点了某条计划,下面的输入行就变成编辑它
 function planHtml(budgetExpense){
   const mk = ledgerCursor, thisMk = monthKey(todayStr());
+  const ep = plans.find(p=>p.id===editingPlanId && p.month===mk);
   if(monthIdx(mk) < monthIdx(thisMk)) return ''; // 过去的月份只看实际账单
   const label = mk===thisMk ? '本月' : mk===addMonths(thisMk,1) ? '下月' : mk;
   const items = plans.filter(p=>p.month===mk);
@@ -114,8 +116,8 @@ function planHtml(budgetExpense){
       ${budget>0 && (pending || items.length) ? `<span class="mono" style="color:${left<0?'var(--expense)':'var(--muted)'};">${left<0?`预计超支 RM ${fmtMoney(-left)}`:`预计月底剩 RM ${fmtMoney(left)}`}</span>` : ''}
     </div>
     ${items.map(p=>`
-      <div class="row" data-plan="${p.id}" style="justify-content:space-between;font-size:12px;padding:3px 0;gap:8px;${p.txnId?'opacity:.55;':''}">
-        <span style="color:var(--ink-soft);${p.txnId?'text-decoration:line-through;':''}">${escapeHtml(p.name)} · <span style="color:var(--faint);">${escapeHtml(p.category)}</span></span>
+      <div class="row" data-plan="${p.id}" style="justify-content:space-between;font-size:12px;padding:3px 0;gap:8px;${p.txnId?'opacity:.55;':''}${p===ep?'background:var(--soft);border-radius:6px;':''}">
+        <span data-act="planEdit" title="点击编辑" style="cursor:pointer;color:var(--ink-soft);${p.txnId?'text-decoration:line-through;':''}">${escapeHtml(p.name)} · <span style="color:var(--faint);">${escapeHtml(p.category)}</span></span>
         <span class="mono" style="flex-shrink:0;">RM ${fmtMoney(p.amount)}
           ${p.txnId
             ? `<button data-act="planUndo" title="撤销记账,回到计划" style="color:var(--muted);padding:2px 4px;">已记 ↩</button>`
@@ -130,10 +132,11 @@ function planHtml(budgetExpense){
       </div>`).join('')}
     ${!items.length && !recs.length ? `<div style="font-size:12px;color:var(--faint);padding:2px 0 4px;">还没有计划。比如洗车、打油、要还的 BNPL</div>` : ''}
     <div class="row" style="gap:6px;margin-top:6px;">
-      <input type="text" id="planName" placeholder="要花在什么上" style="flex:2;min-width:0;border:1px solid var(--line);border-radius:8px;padding:6px 8px;font-size:12px;background:var(--soft);color:inherit;">
-      <input type="text" id="planAmt" inputmode="decimal" placeholder="RM" class="mono" style="flex:1;min-width:0;border:1px solid var(--line);border-radius:8px;padding:6px 8px;font-size:12px;background:var(--soft);color:inherit;">
-      <select id="planCat" style="flex-shrink:0;border:1px solid var(--line);border-radius:8px;padding:5px;font-size:12px;background:var(--soft);color:inherit;">${cats.map(c=>`<option ${c==='交通'?'selected':''}>${escapeHtml(c)}</option>`).join('')}</select>
-      <button class="add-btn" data-act="planAdd" style="padding:6px 10px;font-size:12px;">＋</button>
+      <input type="text" id="planName" placeholder="要花在什么上" value="${ep?escapeHtml(ep.name):''}" style="flex:2;min-width:0;border:1px solid var(--line);border-radius:8px;padding:6px 8px;font-size:12px;background:var(--soft);color:inherit;">
+      <input type="text" id="planAmt" inputmode="decimal" placeholder="RM" value="${ep?ep.amount:''}" class="mono" style="flex:1;min-width:0;border:1px solid var(--line);border-radius:8px;padding:6px 8px;font-size:12px;background:var(--soft);color:inherit;">
+      <select id="planCat" style="flex-shrink:0;border:1px solid var(--line);border-radius:8px;padding:5px;font-size:12px;background:var(--soft);color:inherit;">${cats.concat(ep && !cats.includes(ep.category) ? [ep.category] : []).map(c=>`<option ${c===(ep?ep.category:'交通')?'selected':''}>${escapeHtml(c)}</option>`).join('')}</select>
+      ${ep?`<button data-act="planCancel" style="font-size:12px;color:var(--muted);flex-shrink:0;">取消</button>`:''}
+      <button class="add-btn" data-act="planAdd" style="padding:6px 10px;font-size:12px;">${ep?'保存':'＋'}</button>
     </div>
   </div>`;
 }
@@ -144,14 +147,23 @@ function planAct(e){
     const name = document.getElementById('planName').value.trim();
     const amount = parseFloat(document.getElementById('planAmt').value);
     if(!name || !amount || amount<=0){ toast('填好名称和金额'); return true; }
-    plans.push({id:uid(), month:ledgerCursor, name, amount, category:document.getElementById('planCat').value});
+    const category = document.getElementById('planCat').value;
+    const ep = plans.find(p=>p.id===editingPlanId);
+    if(ep){
+      Object.assign(ep, {name, amount, category});
+      const t = ep.txnId && txns.find(x=>x.id===ep.txnId); // 已记账的,那笔支出一起改
+      if(t){ Object.assign(t, {amount, category, note:name}); persistTxns(); }
+      editingPlanId = null;
+    }else plans.push({id:uid(), month:ledgerCursor, name, amount, category});
     persistPlans(); renderLedger();
-    document.getElementById('planName')?.focus();
+    if(!ep) document.getElementById('planName')?.focus();
     return true;
   }
+  if(act==='planCancel'){ editingPlanId = null; renderLedger(); return true; }
   const p = plans.find(x=>x.id===e.target.closest('[data-plan]')?.dataset.plan);
   if(!p) return true;
-  if(act==='planDel'){ removeWithUndo(()=>plans, p.id, persistPlans, renderLedger, '这条计划'); return true; }
+  if(act==='planEdit'){ editingPlanId = p.id; renderLedger(); document.getElementById('planAmt')?.focus(); return true; }
+  if(act==='planDel'){ if(editingPlanId===p.id) editingPlanId = null; removeWithUndo(()=>plans, p.id, persistPlans, renderLedger, '这条计划'); return true; }
   if(act==='planPay'){
     const txn = {id:uid(), type:'expense', amount:p.amount, category:p.category, note:p.name, date:todayStr()};
     txns.unshift(txn); p.txnId = txn.id;
