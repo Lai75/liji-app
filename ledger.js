@@ -1,5 +1,14 @@
 /* ================= LEDGER ================= */
 function monthKey(d){ return d.slice(0,7); }
+const monthIdx = mk => { const [y,m] = mk.split('-').map(Number); return y*12+m; };
+function addMonths(mk, n){ const [y,m] = mk.split('-').map(Number); const d = new Date(y, m-1+n, 1); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`; }
+// 分期:第几期(从 1 开始);没设期数的普通定期返回 0
+const recIndex = (r, mk) => r.times ? monthIdx(mk)-monthIdx(r.first)+1 : 0;
+function recDate(r, mk){
+  const [y,m] = mk.split('-').map(Number);
+  return `${mk}-${String(Math.min(r.day, new Date(y, m, 0).getDate())).padStart(2,'0')}`;
+}
+const recNote = (r, idx) => r.times ? `${r.note || r.category} 第 ${idx}/${r.times} 期` : r.note;
 
 // 记账类型共用的颜色/文案:支出/收入是老的,储蓄/转账是后加的
 function typeLabel(t){ return t==='expense'?'支出':t==='saving'?'储蓄':t==='transfer'?'转账':'收入'; }
@@ -22,12 +31,13 @@ function applyRecurring(){
     if(r.lastPosted){ m++; if(m>12){ m=1; y++; } }
     while(y<ty || (y===ty && m<=tm)){
       const mk = `${y}-${String(m).padStart(2,'0')}`;
-      const lastDay = new Date(y, m, 0).getDate(); // 31 号在小月自动收到月底
-      const date = `${mk}-${String(Math.min(r.day,lastDay)).padStart(2,'0')}`;
+      const date = recDate(r, mk); // 31 号在小月自动收到月底
       if(date > today) break; // 本月还没到日子,lastPosted 不动,到日子那天再补
+      const idx = recIndex(r, mk);
+      if(r.times && idx > r.times) break; // 分期已记满,不再记
       const id = `rec-${r.id}-${mk}`;
       if(date >= r.start && !seen.has(id)){
-        txns.unshift({id, type:r.type, amount:r.amount, category:r.category, note:r.note, date});
+        txns.unshift({id, type:r.type, amount:r.amount, category:r.category, note:recNote(r, idx), date});
         seen.add(id); added++;
       }
       r.lastPosted = mk; advanced = true;
@@ -43,13 +53,20 @@ function addRecurring(){
   if(!val || val<=0){ toast('先在上面填好金额和分类,再设为定期'); return; }
   const d = parseInt(prompt('每月几号自动记这笔账?(1-31,31 在小月自动算月底)', new Date().getDate()), 10);
   if(!d || d<1 || d>31) return;
-  recurring.push({id:uid(), type:ledgerType, amount:val, category:ledgerCategory,
-    note:document.getElementById('noteInput').value.trim(), day:d, start:todayStr()});
+  const timesIn = prompt('分几期?(BNPL / 分期付款填期数,比如 3;一直每月记就留空)', '');
+  if(timesIn===null) return;
+  const times = parseInt(timesIn, 10) > 0 ? parseInt(timesIn, 10) : 0;
+  const today = todayStr();
+  const rec = {id:uid(), type:ledgerType, amount:val, category:ledgerCategory,
+    note:document.getElementById('noteInput').value.trim(), day:d, start:today};
+  // 今天已过了扣款日,第 1 期就是下个月
+  if(times){ rec.times = times; rec.first = recDate(rec, monthKey(today)) >= today ? monthKey(today) : addMonths(monthKey(today), 1); }
+  recurring.push(rec);
   persistRecurring();
   document.getElementById('amountInput').value=''; document.getElementById('noteInput').value='';
   applyRecurring();
   renderLedger();
-  toast(`已设定期:每月 ${d} 日自动记账`);
+  toast(times ? `已设分期:每月 ${d} 日记一期,共 ${times} 期` : `已设定期:每月 ${d} 日自动记账`);
 }
 
 function exportLedgerCsv(){
@@ -65,6 +82,90 @@ function exportLedgerCsv(){
   a.download = `liji-账单-${todayStr()}.csv`;
   a.click();
   URL.revokeObjectURL(a.href);
+}
+
+/* 计划开销:提前列出某个月要花的钱(洗车、打油……),加上这个月还没到日子的定期/分期,跟预算比 */
+// 某月还会自动记、但还没记上的定期支出(含分期)
+function recurringDue(mk){
+  return recurring.filter(r=>{
+    if(r.type!=='expense') return false;
+    const idx = recIndex(r, mk);
+    if(r.times && (idx<1 || idx>r.times)) return false;
+    if(recDate(r, mk) < r.start) return false;
+    return !txns.some(t=>t.id===`rec-${r.id}-${mk}`);
+  }).map(r=>({r, idx:recIndex(r, mk)}));
+}
+function planHtml(budgetExpense){
+  const mk = ledgerCursor, thisMk = monthKey(todayStr());
+  if(monthIdx(mk) < monthIdx(thisMk)) return ''; // 过去的月份只看实际账单
+  const label = mk===thisMk ? '本月' : mk===addMonths(thisMk,1) ? '下月' : mk;
+  const items = plans.filter(p=>p.month===mk);
+  const recs = recurringDue(mk);
+  const open = items.filter(p=>!p.txnId);
+  const pending = open.reduce((s,p)=>s+p.amount,0) + recs.reduce((s,x)=>s+x.r.amount,0);
+  const pendingInBudget = open.filter(p=>!budgetExcludedCats.includes(p.category)).reduce((s,p)=>s+p.amount,0)
+    + recs.filter(x=>!budgetExcludedCats.includes(x.r.category)).reduce((s,x)=>s+x.r.amount,0);
+  const left = budget - budgetExpense - pendingInBudget;
+  const cats = EXPENSE_CATS.concat(customCats.expense);
+  return `
+  <div class="box" id="planBox" style="padding:10px 12px;">
+    <div class="row" style="justify-content:space-between;font-size:12px;color:var(--muted);margin-bottom:6px;gap:8px;">
+      <span>📋 ${label}计划开销${pending?` · 还要花 <b class="mono" style="color:var(--expense);">RM ${fmtMoney(pending)}</b>`:''}</span>
+      ${budget>0 && (pending || items.length) ? `<span class="mono" style="color:${left<0?'var(--expense)':'var(--muted)'};">${left<0?`预计超支 RM ${fmtMoney(-left)}`:`预计月底剩 RM ${fmtMoney(left)}`}</span>` : ''}
+    </div>
+    ${items.map(p=>`
+      <div class="row" data-plan="${p.id}" style="justify-content:space-between;font-size:12px;padding:3px 0;gap:8px;${p.txnId?'opacity:.55;':''}">
+        <span style="color:var(--ink-soft);${p.txnId?'text-decoration:line-through;':''}">${escapeHtml(p.name)} · <span style="color:var(--faint);">${escapeHtml(p.category)}</span></span>
+        <span class="mono" style="flex-shrink:0;">RM ${fmtMoney(p.amount)}
+          ${p.txnId
+            ? `<button data-act="planUndo" title="撤销记账,回到计划" style="color:var(--muted);padding:2px 4px;">已记 ↩</button>`
+            : `<button data-act="planPay" title="花了,按这个金额记一笔支出" style="color:var(--brand);padding:2px 4px;">✓记账</button>`}
+          <button data-act="planDel" title="删除这条计划" style="color:var(--faint);padding:2px 4px;">✕</button>
+        </span>
+      </div>`).join('')}
+    ${recs.map(({r,idx})=>`
+      <div class="row" style="justify-content:space-between;font-size:12px;padding:3px 0;gap:8px;" title="定期账单,到 ${r.day} 日会自动记">
+        <span style="color:var(--ink-soft);">⟳ ${escapeHtml(r.note || r.category)}${r.times?` 第 ${idx}/${r.times} 期`:''} · <span style="color:var(--faint);">${r.day} 日自动记</span></span>
+        <span class="mono" style="flex-shrink:0;">RM ${fmtMoney(r.amount)}</span>
+      </div>`).join('')}
+    ${!items.length && !recs.length ? `<div style="font-size:12px;color:var(--faint);padding:2px 0 4px;">还没有计划。比如洗车、打油、要还的 BNPL</div>` : ''}
+    <div class="row" style="gap:6px;margin-top:6px;">
+      <input type="text" id="planName" placeholder="要花在什么上" style="flex:2;min-width:0;border:1px solid var(--line);border-radius:8px;padding:6px 8px;font-size:12px;background:var(--soft);color:inherit;">
+      <input type="text" id="planAmt" inputmode="decimal" placeholder="RM" class="mono" style="flex:1;min-width:0;border:1px solid var(--line);border-radius:8px;padding:6px 8px;font-size:12px;background:var(--soft);color:inherit;">
+      <select id="planCat" style="flex-shrink:0;border:1px solid var(--line);border-radius:8px;padding:5px;font-size:12px;background:var(--soft);color:inherit;">${cats.map(c=>`<option ${c==='交通'?'selected':''}>${escapeHtml(c)}</option>`).join('')}</select>
+      <button class="add-btn" data-act="planAdd" style="padding:6px 10px;font-size:12px;">＋</button>
+    </div>
+  </div>`;
+}
+function planAct(e){
+  const act = e.target.closest('[data-act]')?.dataset.act;
+  if(!act || !act.startsWith('plan')) return false;
+  if(act==='planAdd'){
+    const name = document.getElementById('planName').value.trim();
+    const amount = parseFloat(document.getElementById('planAmt').value);
+    if(!name || !amount || amount<=0){ toast('填好名称和金额'); return true; }
+    plans.push({id:uid(), month:ledgerCursor, name, amount, category:document.getElementById('planCat').value});
+    persistPlans(); renderLedger();
+    document.getElementById('planName')?.focus();
+    return true;
+  }
+  const p = plans.find(x=>x.id===e.target.closest('[data-plan]')?.dataset.plan);
+  if(!p) return true;
+  if(act==='planDel'){ removeWithUndo(()=>plans, p.id, persistPlans, renderLedger, '这条计划'); return true; }
+  if(act==='planPay'){
+    const txn = {id:uid(), type:'expense', amount:p.amount, category:p.category, note:p.name, date:todayStr()};
+    txns.unshift(txn); p.txnId = txn.id;
+    persistTxns(); persistPlans(); renderLedger();
+    toast(`已记账 RM ${fmtMoney(p.amount)}`, ()=>planUndo(p));
+    return true;
+  }
+  if(act==='planUndo'){ planUndo(p); return true; }
+  return true;
+}
+function planUndo(p){
+  const i = txns.findIndex(t=>t.id===p.txnId);
+  if(i>=0){ txns.splice(i,1); persistTxns(); }
+  delete p.txnId; persistPlans(); renderLedger();
 }
 
 // 汇总/预算/小计/账单列表这一段会被搜索输入单独重绘(不动输入框,焦点不丢)
@@ -130,6 +231,7 @@ function ledgerBodyHtml(){
       <div class="stat"><div class="l">结余</div><div class="v mono" style="color:var(--gold);">${fmtMoney(income-expense-saving)}</div></div>
     </div>
     ${budgetHtml}
+    ${searching ? '' : planHtml(budgetExpense)}
     ${subtotalHtml}
     <div id="txnGroups">
       ${groupedEntries.length===0 ? `<div class="empty">${searching?'没有匹配的记录':'本月还没有记录'}</div>` : groupedEntries.map(([d,items])=>`
@@ -283,13 +385,15 @@ function renderLedger(){
     ${recurring.length?`
     <div class="box" id="recList" style="padding:10px 12px;">
       <div style="font-size:12px;color:var(--muted);margin-bottom:4px;">⟳ 定期账单 · 每月自动记</div>
-      ${recurring.map(r=>`
-        <div class="row" style="justify-content:space-between;font-size:12px;padding:3px 0;gap:8px;">
-          <span style="color:var(--ink-soft);">每月 ${r.day} 日 · ${escapeHtml(r.category)}${r.note?` · ${escapeHtml(r.note)}`:''}</span>
+      ${recurring.map(r=>{
+        const done = r.times && r.lastPosted ? Math.max(0, Math.min(r.times, recIndex(r, r.lastPosted))) : 0;
+        return `
+        <div class="row" style="justify-content:space-between;font-size:12px;padding:3px 0;gap:8px;${r.times && done>=r.times?'opacity:.55;':''}">
+          <span style="color:var(--ink-soft);">每月 ${r.day} 日 · ${escapeHtml(r.category)}${r.note?` · ${escapeHtml(r.note)}`:''}${r.times?` · <b>${done>=r.times?'已付清':`已记 ${done}/${r.times} 期`}</b>`:''}</span>
           <span class="mono" style="color:${typeColor(r.type)};flex-shrink:0;">${typeSign(r.type)}${fmtMoney(r.amount)}
             <button data-rmrec="${r.id}" title="停止这条定期(已记的账不受影响)" style="color:var(--faint);padding:2px 6px;">✕</button>
           </span>
-        </div>`).join('')}
+        </div>`;}).join('')}
     </div>`:''}
 
     ${pendingReimburse.length?`
@@ -409,7 +513,11 @@ function renderLedger(){
     el.querySelector('#monthnav').style.display = ledgerSearch.trim() ? 'none' : '';
     el.querySelector('#ledgerBody').innerHTML = ledgerBodyHtml();
   });
+  el.querySelector('#ledgerBody').addEventListener('keydown', e=>{
+    if(e.key==='Enter' && !e.isComposing && e.target.closest('#planName, #planAmt')) planAct({target:el.querySelector('[data-act=planAdd]')});
+  });
   el.querySelector('#ledgerBody').addEventListener('click', e=>{
+    if(planAct(e)) return;
     if(e.target.closest('[data-act=setBudget]')){ setBudget(); return; }
     const catRow = e.target.closest('[data-act=setCatBudget]');
     if(catRow){ setCatBudget(catRow.dataset.cat); return; }

@@ -52,7 +52,8 @@ let editingGadget = null;
 let editingAccount = null;
 let accountFormIcon = ACCOUNT_ICONS[0];
 let customCats = {expense:[], income:[], saving:[]};
-let recurring = []; // 定期账单规则 {id,type,amount,category,note,day,start,lastPosted}
+let recurring = []; // 定期账单规则 {id,type,amount,category,note,day,start,lastPosted, times?,first?} times=分期总期数,first=第 1 期的年月
+let plans = []; // 计划开销 {id,month:'YYYY-MM',name,amount,category,txnId?} 记账后 txnId 指向那笔支出
 let priceItems = []; // 比价:{id,name,createdAt,prices:[{id,date,amount}]},在"比价"页自己加,不依赖记账本
 let editingPriceId = null; // 正在编辑的那条价格记录 id
 let ledgerSearch = '';
@@ -175,6 +176,7 @@ async function persistAccounts(){ await saveKey('shiji-accounts', accounts); }
 async function persistJournal(){ await saveKey('shiji-journal', journal); }
 async function persistRecurring(){ await saveKey('shiji-recurring', recurring); }
 async function persistPriceItems(){ await saveKey('shiji-price-items', priceItems); }
+async function persistPlans(){ await saveKey('shiji-plans', plans); }
 
 async function loadAll(){
   tasks = await loadKey('shiji-tasks', []);
@@ -190,5 +192,6 @@ async function loadAll(){
   journal = await loadKey('shiji-journal', {});
   recurring = await loadKey('shiji-recurring', []);
   priceItems = await loadKey('shiji-price-items', []);
+  plans = await loadKey('shiji-plans', []);
   habits.forEach(h=>{ if(OLD_HABIT_COLORS[h.color]) h.color = OLD_HABIT_COLORS[h.color]; });
 }
