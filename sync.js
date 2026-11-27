@@ -126,6 +126,7 @@ async function syncNow(){
         await pushKey(key); dirty.delete(key);
       }
     }
+    if(importWorkbenchWishes(cloud['station-wishes']?.value)) pulled = true; // 工作台想买清单搬家,只导一次
     saveSyncState();
     lastSyncAt = new Date();
     if(pulled){ await loadAll(); applyRecurring(); setTab(activeTab); }

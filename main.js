@@ -26,7 +26,7 @@ function setTab(tab){
   if(onHabit) lastHabitTab = tab;
   const shownHabit = onHabit ? tab : lastHabitTab;
   habitBtn.dataset.tab = tab==='habits' ? 'pricecompare' : tab==='pricecompare' ? 'habits' : lastHabitTab;
-  habitBtn.innerHTML = shownHabit==='habits' ? `🔥<span>习惯${onHabit?' ⇄':''}</span>` : `💡<span>比价${onHabit?' ⇄':''}</span>`;
+  habitBtn.innerHTML = shownHabit==='habits' ? `🔥<span>习惯${onHabit?' ⇄':''}</span>` : `🛍️<span>想买${onHabit?' ⇄':''}</span>`;
   habitBtn.classList.toggle('active', onHabit);
   const money = document.getElementById('moneyNavBtn');
   const onMoney = tab==='ledger' || tab==='accounts';
