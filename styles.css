@@ -143,6 +143,7 @@
   .pc-row input[type=date]{font-size:13px;border:1px solid var(--line);border-radius:8px;padding:6px 9px;background:var(--card);}
   .pricePlatformInput{border:1px solid var(--line);border-radius:12px;padding:9px 12px;font-size:13px;outline:none;background:var(--soft);}
   .pricePlatformInput:focus{border-color:var(--gold-line);}
+  .pricePlatformInput::-webkit-calendar-picker-indicator{display:none !important;} /* datalist 的 ▼ 看起来像只能选,其实可以直接打字 */
   .add-btn{padding:9px 18px;border-radius:12px;font-weight:700;font-size:13px;flex-shrink:0;letter-spacing:.06em;
     background:linear-gradient(135deg,var(--gold),var(--gold-deep));color:var(--btn-ink);
     box-shadow:0 3px 10px rgba(0,0,0,.18);}
