@@ -332,6 +332,8 @@ function renderLedger(){
   const isTransfer = ledgerType==='transfer';
   const cats = isTransfer ? [] : LEDGER_CATS[ledgerType].concat(customCats[ledgerType]);
   // 待报销不按月份筛,回款经常跨月,清单要一直看得到直到核销
+  // 每月固定支出:还在记的支出类定期(已付清的分期不算)
+  const recMonthly = recurring.filter(r=>r.type==='expense' && !(r.times && r.lastPosted && recIndex(r, r.lastPosted)>=r.times)).reduce((s,r)=>s+r.amount,0);
   const pendingReimburse = txns.filter(t=>t.type==='expense' && t.reimburse && !t.reimbursed).sort((a,b)=> a.date<b.date?1:-1);
 
   el.innerHTML = `
@@ -396,7 +398,7 @@ function renderLedger(){
 
     ${recurring.length?`
     <div class="box" id="recList" style="padding:10px 12px;">
-      <div style="font-size:12px;color:var(--muted);margin-bottom:4px;">⟳ 定期账单 · 每月自动记</div>
+      <div class="row" style="justify-content:space-between;font-size:12px;color:var(--muted);margin-bottom:4px;gap:8px;"><span>⟳ 定期账单 · 每月自动记</span>${recMonthly?`<span>每月固定支出 <b class="mono" style="color:var(--expense);">RM ${fmtMoney(recMonthly)}</b></span>`:''}</div>
       ${recurring.map(r=>{
         const done = r.times && r.lastPosted ? Math.max(0, Math.min(r.times, recIndex(r, r.lastPosted))) : 0;
         return `
