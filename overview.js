@@ -160,7 +160,9 @@ function renderOverview(){
     if(!email || !pass){ syncMsg('请填邮箱和密码'); return; }
     syncMsg('登录中…');
     try{
-      saveSession(await sbAuth('token?grant_type=password',{email,password:pass}));
+      const s = await sbAuth('token?grant_type=password',{email,password:pass});
+      if(!claim(s)){ syncMsg(session ? '' : '没有登录，本机资料没动'); return; }
+      saveSession(s);
       SYNC_KEYS.forEach(k=>{ if(localStorage.getItem(k)!==null) dirty.add(k); }); // 本地已有数据首次登录也要上传
       saveSyncState();
       await syncNow();
@@ -174,7 +176,7 @@ function renderOverview(){
     syncMsg('注册中…');
     try{
       const d = await sbAuth('signup',{email,password:pass});
-      if(d.access_token){ saveSession(d); await syncNow(); renderOverview(); }
+      if(d.access_token){ if(!claim(d)){ syncMsg(session ? '' : '注册好了，但没有登录，本机资料没动'); return; } saveSession(d); await syncNow(); renderOverview(); }
       else syncMsg('注册成功！去邮箱点一下确认链接，回来再点「登录」');
     }catch(e){ syncMsg('注册失败：'+e.message); }
   });

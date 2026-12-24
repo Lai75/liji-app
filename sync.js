@@ -1,7 +1,7 @@
 /* ---------------- cloud sync (Supabase) ---------------- */
 const SB_URL = 'https://xmiqcomltvkbodbqaycg.supabase.co';
 const SB_KEY = 'sb_publishable_r6MiUsRs3CsmPggYhEqY0g_bh95lo5I';
-const SYNC_KEYS = ['shiji-tasks','shiji-transactions','shiji-habits','shiji-gadgets','shiji-accounts','shiji-custom-cats','shiji-budget','shiji-category-budgets','shiji-journal','shiji-recurring','shiji-price-items','shiji-plans'];
+const SYNC_KEYS = ['shiji-tasks','shiji-transactions','shiji-habits','shiji-gadgets','shiji-accounts','shiji-custom-cats','shiji-budget','shiji-category-budgets','shiji-journal','shiji-recurring','shiji-price-items','shiji-plans','shiji-budget-excluded-cats'];
 let session = JSON.parse(localStorage.getItem('shiji-session')||'null');
 let syncMeta = JSON.parse(localStorage.getItem('shiji-sync-meta')||'{}'); // key -> 本地值的时间戳(ms)
 let dirty = new Set(JSON.parse(localStorage.getItem('shiji-dirty')||'[]')); // 尚未推到云端的 key
@@ -14,6 +14,30 @@ function saveSession(s){
   session = s;
   s ? localStorage.setItem('shiji-session',JSON.stringify(s)) : localStorage.removeItem('shiji-session');
 }
+/* 本机资料属于哪个账号。黎记和工作台共用登录和这个标记,两边这段代码要一致:
+   换了账号就先清掉上一个人的资料再重新载入,不然会合并进新账号 */
+const OWNER = 'shiji-owner';
+let pageOwner = localStorage.getItem(OWNER); // 这一页内存里的资料是谁的
+// 别的页面已经换了账号:这页内存里还是上一个人的,不能再存、再推,重新载入
+function stale(){
+  if(localStorage.getItem(OWNER) === pageOwner) return false;
+  location.reload(); return true;
+}
+// 登录、同步前都要过这一关;返回 false = 不要继续(取消了,或正在重新载入)
+function claim(s){
+  const id = s?.user?.id, own = localStorage.getItem(OWNER);
+  if(!id || own === id) return true;
+  if(own){
+    const unsynced = (localStorage.getItem('shiji-dirty') || '[]') !== '[]' || localStorage.getItem('station-dirty');
+    if(unsynced && !confirm('这台设备上有另一个账号的资料，而且还有改动没上传。继续登录会清掉这些改动，确定继续？')){ saveSession(null); return false; }
+    const keys = Array.from({length: localStorage.length}, (_, i) => localStorage.key(i));
+    keys.filter(k => /^(shiji|station)-/.test(k) && k !== 'shiji-theme').forEach(k => localStorage.removeItem(k));
+    localStorage.setItem(OWNER, id); saveSession(s);
+    location.reload(); return false;
+  }
+  localStorage.setItem(OWNER, id); pageOwner = id; // 第一次登录:没登录时记的资料归这个账号
+  return true;
+}
 function saveSyncState(){ localStorage.setItem('shiji-sync-meta',JSON.stringify(syncMeta)); localStorage.setItem('shiji-dirty',JSON.stringify([...dirty])); }
 
 async function sbAuth(path, body){
@@ -23,7 +47,7 @@ async function sbAuth(path, body){
   return d;
 }
 async function ensureSession(){
-  if(!session) return null;
+  if(!session || !claim(session)) return null;
   if(Date.now() < (session.expires_at-60)*1000) return session;
   try{
     saveSession(await sbAuth('token?grant_type=refresh_token',{refresh_token:session.refresh_token}));
@@ -42,6 +66,7 @@ async function sbRest(path, opts={}){
   return text ? JSON.parse(text) : null; // insert/upsert 默认不带 return=representation,201 也可能没有 body,不能只看 204
 }
 async function pushKey(key){
+  if(stale()) throw new Error('账号已切换');
   const raw = localStorage.getItem(key);
   if(raw===null) return;
   syncMeta[key] = syncMeta[key] || Date.now();
@@ -126,7 +151,7 @@ function mergeByDate(local, cloud){
 const canon = v => JSON.stringify(v, (k,x)=> x && typeof x==='object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a],[b])=>a<b?-1:1)) : x);
 let syncAgain = false;
 async function syncNow(){
-  if(!session) return false;
+  if(!session || stale()) return false;
   if(syncing){ syncAgain = true; return true; } // 已有一次在跑:跑完再补一次,把这期间的改动带上
   syncing = true;
   try{
@@ -137,6 +162,7 @@ async function syncNow(){
 }
 async function syncOnce(){
   const rows = await sbRest('kv?select=key,value,updated_at');
+  if(stale()) throw new Error('账号已切换');
   const cloud = Object.fromEntries(rows.map(r=>[r.key,r]));
   let pulled = false;
   const toPush = [];
@@ -158,7 +184,7 @@ async function syncOnce(){
     }else if(c && cloudAt > localAt){ // 非记录型 key(budget/customCats)仍按 key 级后写覆盖
       localStorage.setItem(key, JSON.stringify(c.value));
       syncMeta[key] = cloudAt; dirty.delete(key); pulled = true;
-    }else if(raw!==null && (localAt > cloudAt || dirty.has(key))) toPush.push(key);
+    }else if(raw!==null && (!c || localAt > cloudAt || dirty.has(key))) toPush.push(key);
   }
   if(importWorkbenchWishes(cloud['station-wishes']?.value)) pulled = true; // 工作台想买清单搬家,只导一次
   if(pulled) await loadAll();
@@ -175,6 +201,6 @@ async function syncOnce(){
 // 补定期账单:登录了就交给同步(先拉云端再补),没登录直接补
 function catchUpRecurring(){ session ? syncNow() : applyRecurring(); }
 // 同一个浏览器开了两个页面:另一页存了就重新载入,免得这页拿旧数据覆盖
-window.addEventListener('storage', e=>{ if(SYNC_KEYS.includes(e.key)) loadAll().then(()=>setTab(activeTab)); });
+window.addEventListener('storage', e=>{ if(stale()) return; if(SYNC_KEYS.includes(e.key)) loadAll().then(()=>setTab(activeTab)); });
 window.addEventListener('online', ()=>syncNow());
 setInterval(()=>{ if(document.visibilityState==='visible') syncNow(); }, 60000); // 页面开着也每分钟拉一次

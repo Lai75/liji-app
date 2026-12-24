@@ -3,17 +3,19 @@ const fs = require('fs'), vm = require('vm'), assert = require('assert'), path =
 const read = f => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
 let clock = new Date(2026, 11, 25, 10).getTime();
 class FakeDate extends Date { constructor(...a){ a.length ? super(...a) : super(clock); } static now(){ return clock; } }
-const wait = () => new Promise(r => setTimeout(r, 25));
+const wait = () => new Promise(r => setTimeout(r, 150));
 const reorder = v => JSON.parse(JSON.stringify(v), (k, x) => x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => a < b ? -1 : 1)) : x);
 
-function device(cloud, seed = {}, loggedIn = true){
-  const ls = new Map(Object.entries(seed).map(([k, v]) => [k, JSON.stringify(v)]));
-  if(loggedIn) ls.set('shiji-session', JSON.stringify({access_token: 't', expires_at: 9e12}));
-  const d = {online: true, pushes: 0, alerts: []};
+const sess = id => ({access_token: id, expires_at: 9e12, user: {id}});
+function device(cloud, seed = {}, loggedIn = true){ // seed 也可以直接给上一次的 ls = 同一个浏览器重新载入
+  const ls = seed instanceof Map ? seed : new Map(Object.entries(seed).map(([k, v]) => [k, JSON.stringify(v)]));
+  if(loggedIn) ls.set('shiji-session', JSON.stringify(sess('A')));
+  const d = {ls, online: true, pushes: 0, alerts: [], asked: 0, yes: true, reloads: 0};
   const ctx = vm.createContext({console: {...console, warn(){}}, Date: FakeDate, setInterval(){}, setTimeout, clearTimeout, URL, Blob,
-    localStorage: {getItem: k => ls.has(k) ? ls.get(k) : null, setItem: (k, v) => ls.set(k, String(v)), removeItem: k => ls.delete(k)},
+    localStorage: {getItem: k => ls.has(k) ? ls.get(k) : null, setItem: (k, v) => ls.set(k, String(v)), removeItem: k => ls.delete(k), key: i => [...ls.keys()][i], get length(){ return ls.size; }},
+    location: {reload(){ d.reloads++; }},
     window: {addEventListener(){}}, document: {visibilityState: 'visible', addEventListener(){}, getElementById: () => null},
-    confirm: () => true, alert: m => d.alerts.push(m),
+    confirm: () => { d.asked++; return d.yes; }, alert: m => d.alerts.push(m),
     fetch: async (url, o) => {
       await new Promise(r => setTimeout(r, 1));
       if(!d.online) throw new TypeError('offline');
@@ -84,6 +86,27 @@ function device(cloud, seed = {}, loggedIn = true){
     d.run('plans=[]; persistPlans()'); await d.run('importData({target:{files:[{text:async()=>saved}]}})'); assert.equal(d.get('plans').length, 1); assert.equal(d.alerts.pop(), '导入成功');
     await d.run('(()=>{const o=JSON.parse(saved); delete o.plans; return importData({target:{files:[{text:async()=>JSON.stringify(o)}]}})})()');
     assert.equal(d.get('plans').length, 1); assert.match(d.alerts.pop(), /没有计划开销/);
+  }
+  { // 换账号:上一个人的资料不能进新账号,也不能写回上一个账号
+    const A = {}, B = {'shiji-budget': {key: 'shiji-budget', value: 77, updated_at: new Date(clock).toISOString()}}, tx = id => `txns.unshift({id:'${id}',type:'expense',amount:5,category:'餐饮',date:'2026-12-25'}); persistTxns()`;
+    const a = device(A); await a.open(); await a.do(tx('a1')); await a.do("budget=500; saveKey('shiji-budget',budget); saveKey('shiji-budget-excluded-cats',['人情'])");
+    assert.deepEqual(A['shiji-budget-excluded-cats'].value, ['人情']);
+    a.ls.set('shiji-theme', 'dark'); a.ls.set('station-notes', '[{"id":"n"}]');
+    const other = device(A, a.ls, false); await other.open(); // 同一个浏览器的另一页
+    a.run('saveSession(null)'); assert.equal(a.run(`claim(${JSON.stringify(sess('B'))})`), false); assert.equal(a.asked, 0, '都上传了就不用问'); assert.equal(a.reloads, 1);
+    assert.deepEqual([...a.ls.keys()].sort(), ['shiji-owner', 'shiji-session', 'shiji-theme']);
+    await other.do(tx('late')); await a.do(tx('late2')); // 还没重新载入的旧页面再存也没用
+    assert.ok(other.reloads); assert.ok(!a.ls.has('shiji-transactions')); assert.equal(A['shiji-transactions'].value.length, 1);
+    const b = device(B, a.ls, false); await b.open(); assert.equal(b.get('txns').length, 0); assert.equal(b.get('budget'), 77); assert.equal(B['shiji-transactions'], undefined, 'A 的账进了 B');
+    // 有没上传的改动:取消就什么都不动
+    b.online = false; await b.do(tx('b1')); b.run('saveSession(null)'); b.yes = false;
+    assert.equal(b.run(`claim(${JSON.stringify(sess('A'))})`), false); assert.equal(b.asked, 1); assert.equal(b.reloads, 0); assert.equal(b.get('session'), null); assert.match(b.ls.get('shiji-transactions'), /b1/);
+    // 同一个账号重新登录,没上传的照样留着
+    b.online = true; assert.equal(b.run(`claim(${JSON.stringify(sess('B'))})`), true); b.run(`saveSession(${JSON.stringify(sess('B'))})`); await b.sync(); assert.equal(B['shiji-transactions'].value[0].id, 'b1');
+    // 换回 A,资料从云端回来
+    b.run('saveSession(null)'); b.run(`claim(${JSON.stringify(sess('A'))})`); const back = device(A, b.ls, false); await back.open(); assert.equal(back.get('txns[0].id'), 'a1'); assert.equal(back.get('budget'), 500);
+    // 没登录时记的,第一次登录归这个账号
+    const C = {}, c = device(C, {}, false); await c.open(); await c.do(tx('c1')); assert.equal(c.run(`claim(${JSON.stringify(sess('C'))})`), true); c.run(`saveSession(${JSON.stringify(sess('C'))})`); await c.sync(); assert.equal(C['shiji-transactions'].value[0].id, 'c1');
   }
   console.log('黎记同步自检全部通过');
 })().catch(e => { console.error(e); process.exit(1); });

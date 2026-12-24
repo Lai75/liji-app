@@ -121,6 +121,7 @@ async function loadKey(key, fallback){
   }catch(e){ return fallback; }
 }
 async function saveKey(key,value){
+  if(stale()) return;
   try{ localStorage.setItem(key, JSON.stringify(stampRecords(key,value))); }
   catch(e){ console.error('保存失败',e); }
   if(SYNC_KEYS.includes(key)){
