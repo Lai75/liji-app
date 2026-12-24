@@ -78,15 +78,7 @@ function renderPriceCompare(){
       return;
     }
     if(e.target.closest('[data-act=buy]')){
-      const ans = prompt(`「${item.name}」花了多少 RM？会记一笔「购物」支出`, latestPrice(item) ?? '');
-      if(ans===null) return;
-      const amount = parseFloat(ans);
-      if(!amount || amount<=0){ toast('金额不对'); return; }
-      const txn = {id:uid(), type:'expense', amount, category:'购物', note:item.name, date:todayStr()};
-      txns.unshift(txn);
-      item.bought = true; item.boughtAt = todayStr(); item.txnId = txn.id;
-      persistTxns(); persistPriceItems(); renderPriceCompare();
-      toast(`买到了，已记账 RM ${fmtMoney(amount)}`, ()=>unbuy(item));
+      openBuyModal(item);
       return;
     }
     if(e.target.closest('[data-act=unbuy]')){
@@ -139,6 +131,40 @@ function renderPriceCompare(){
     const row = e.target.closest('.price-row');
     if(row){ editingPriceId = row.dataset.pid; renderPriceCompare(); }
   });
+}
+
+// 买到了:填金额、选账户,记一笔「购物」支出
+function openBuyModal(item){
+  const overlay = document.createElement('div');
+  overlay.className = 'modal-overlay';
+  overlay.innerHTML = `
+    <form class="modal-box">
+      <h3 class="serif">买到「${escapeHtml(item.name)}」</h3>
+      <div class="modal-field row"><span>花了 RM</span><input type="text" inputmode="decimal" id="buyAmt" value="${latestPrice(item) ?? ''}"></div>
+      ${accounts.length?`<div class="modal-field row"><span>账户</span><select id="buyAcc" style="border:1px solid var(--line);border-radius:8px;padding:6px 8px;background:var(--soft);">${accountOptions()}</select></div>`:''}
+      <div class="modal-actions row"><button type="button" id="buyCancel">取消</button><button class="add-btn">记账</button></div>
+    </form>`;
+  document.body.appendChild(overlay);
+  requestAnimationFrame(()=>overlay.classList.add('show'));
+  const close = () => { overlay.classList.remove('show'); setTimeout(()=>overlay.remove(), 200); };
+  overlay.addEventListener('click', e=>{ if(e.target===overlay) close(); });
+  overlay.querySelector('#buyCancel').addEventListener('click', close);
+  let done = false; // 连点两下也只记一笔
+  overlay.querySelector('form').addEventListener('submit', e=>{
+    e.preventDefault();
+    if(done) return;
+    const amount = parseAmount(overlay.querySelector('#buyAmt').value);
+    if(!amount || amount<=0){ toast('金额不对'); return; }
+    const it = priceItems.find(x=>x.id===item.id); // 开着小窗时可能同步过,重新取
+    done = true; close();
+    if(!it || it.bought) return;
+    const txn = {id:uid(), type:'expense', amount, category:'购物', note:it.name, date:todayStr(), accountId:overlay.querySelector('#buyAcc')?.value||undefined};
+    txns.unshift(txn);
+    it.bought = true; it.boughtAt = todayStr(); it.txnId = txn.id;
+    persistTxns(); persistPriceItems(); renderPriceCompare();
+    toast(`买到了，已记账 RM ${fmtMoney(amount)}`, ()=>unbuy(it));
+  });
+  setTimeout(()=>overlay.querySelector('#buyAmt').select(), 260);
 }
 
 function addPriceItem(){

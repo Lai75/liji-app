@@ -95,6 +95,7 @@ function toggleMoneyHidden(){
   localStorage.setItem('shiji-money-hidden', moneyHidden?'1':'0');
 }
 const fmtMoney = n => moneyHidden ? '••••' : (Math.round(n*100)/100).toLocaleString('en-MY',{minimumFractionDigits:2,maximumFractionDigits:2});
+const parseAmount = s => parseFloat(String(s).replace(/[^0-9.-]/g,'')); // 认得「1,200」「RM 1,200」
 function daysFromToday(dateStr){
   if(!dateStr) return null;
   const d=new Date(dateStr+'T00:00:00'), t=new Date(todayStr()+'T00:00:00');

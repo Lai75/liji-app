@@ -1,6 +1,8 @@
 /* ================= ACCOUNTS ================= */
 function accountColor(a){ const i = accounts.findIndex(x=>x.id===a.id); return HABIT_COLORS[(i<0?0:i) % HABIT_COLORS.length]; }
 function accountLabel(id){ const a = accounts.find(x=>x.id===id); return a ? `${a.icon} ${a.name}` : '已删除账户'; }
+// 账户下拉的选项;选的账户已删除就落回「不选账户」
+const accountOptions = sel => `<option value="">不选账户</option>${accounts.map(a=>`<option value="${a.id}" ${a.id===sel?'selected':''}>${a.icon} ${escapeHtml(a.name)}</option>`).join('')}`;
 function accountTxnCount(a){
   return txns.filter(t=> t.accountId===a.id || (t.type==='transfer' && (t.fromAccountId===a.id || t.toAccountId===a.id))).length;
 }

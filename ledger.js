@@ -37,7 +37,7 @@ function applyRecurring(){
       if(r.times && idx > r.times) break; // 分期已记满,不再记
       const id = `rec-${r.id}-${mk}`;
       if(date >= r.start && !seen.has(id)){
-        txns.unshift({id, type:r.type, amount:r.amount, category:r.category, note:recNote(r, idx), date});
+        txns.unshift({id, type:r.type, amount:r.amount, category:r.category, note:recNote(r, idx), date, accountId:r.accountId});
         seen.add(id); added++;
       }
       r.lastPosted = mk; advanced = true;
@@ -59,7 +59,7 @@ function addRecurring(){
   const times = parseInt(timesIn, 10) > 0 ? parseInt(timesIn, 10) : 0;
   const today = todayStr();
   const rec = {id:uid(), type:ledgerType, amount:val, category:ledgerCategory,
-    note:document.getElementById('noteInput').value.trim(), day:d, start:today};
+    note:document.getElementById('noteInput').value.trim(), day:d, start:today, accountId:document.getElementById('accountSelect')?.value||undefined};
   // 今天已过了扣款日,第 1 期就是下个月
   if(times){ rec.times = times; rec.first = recDate(rec, monthKey(today)) >= today ? monthKey(today) : addMonths(monthKey(today), 1); }
   recurring.push(rec);
@@ -132,10 +132,11 @@ function planHtml(budgetExpense){
         <span class="mono" style="flex-shrink:0;">RM ${fmtMoney(r.amount)}</span>
       </div>`).join('')}
     ${!items.length && !recs.length ? `<div style="font-size:12px;color:var(--faint);padding:2px 0 4px;">还没有计划。比如洗车、打油、要还的 BNPL</div>` : ''}
-    <div class="row" style="gap:6px;margin-top:6px;">
-      <input type="text" id="planName" placeholder="要花在什么上" value="${ep?escapeHtml(ep.name):''}" style="flex:2;min-width:0;border:1px solid var(--line);border-radius:8px;padding:6px 8px;font-size:12px;background:var(--soft);color:inherit;">
-      <input type="text" id="planAmt" inputmode="decimal" placeholder="RM" value="${ep?ep.amount:''}" class="mono" style="flex:1;min-width:0;border:1px solid var(--line);border-radius:8px;padding:6px 8px;font-size:12px;background:var(--soft);color:inherit;">
+    <div class="row" style="gap:6px;margin-top:6px;flex-wrap:wrap;">
+      <input type="text" id="planName" placeholder="要花在什么上" value="${ep?escapeHtml(ep.name):''}" style="flex:2 1 110px;min-width:0;border:1px solid var(--line);border-radius:8px;padding:6px 8px;font-size:12px;background:var(--soft);color:inherit;">
+      <input type="text" id="planAmt" inputmode="decimal" placeholder="RM" value="${ep?ep.amount:''}" class="mono" style="flex:1 1 60px;min-width:0;border:1px solid var(--line);border-radius:8px;padding:6px 8px;font-size:12px;background:var(--soft);color:inherit;">
       <select id="planCat" style="flex-shrink:0;border:1px solid var(--line);border-radius:8px;padding:5px;font-size:12px;background:var(--soft);color:inherit;">${cats.concat(ep && !cats.includes(ep.category) ? [ep.category] : []).map(c=>`<option ${c===(ep?ep.category:'交通')?'selected':''}>${escapeHtml(c)}</option>`).join('')}</select>
+      ${accounts.length?`<select id="planAcc" aria-label="账户" style="flex:1 1 90px;border:1px solid var(--line);border-radius:8px;padding:5px;font-size:12px;background:var(--soft);color:inherit;">${accountOptions(ep?.accountId)}</select>`:''}
       ${ep?`<button data-act="planCancel" style="font-size:12px;color:var(--muted);flex-shrink:0;">取消</button>`:''}
       <button class="add-btn" data-act="planAdd" style="padding:6px 10px;font-size:12px;">${ep?'保存':'＋'}</button>
     </div>
@@ -146,16 +147,18 @@ function planAct(e){
   if(!act || !act.startsWith('plan')) return false;
   if(act==='planAdd'){
     const name = document.getElementById('planName').value.trim();
-    const amount = parseFloat(document.getElementById('planAmt').value);
+    const amount = parseAmount(document.getElementById('planAmt').value);
     if(!name || !amount || amount<=0){ toast('填好名称和金额'); return true; }
     const category = document.getElementById('planCat').value;
     const ep = plans.find(p=>p.id===editingPlanId);
+    const accSel = document.getElementById('planAcc'), accountId = accSel ? accSel.value||undefined : ep?.accountId;
     if(ep){
-      Object.assign(ep, {name, amount, category});
+      const accChanged = accSel && accSel.value !== (accounts.some(a=>a.id===ep.accountId) ? ep.accountId : '');
+      Object.assign(ep, {name, amount, category}, accChanged ? {accountId} : {});
       const t = ep.txnId && txns.find(x=>x.id===ep.txnId); // 已记账的,那笔支出一起改
-      if(t){ Object.assign(t, {amount, category, note:name}); persistTxns(); }
+      if(t){ Object.assign(t, {amount, category, note:name}, accChanged ? {accountId} : {}); persistTxns(); }
       editingPlanId = null;
-    }else plans.push({id:uid(), month:ledgerCursor, name, amount, category});
+    }else plans.push({id:uid(), month:ledgerCursor, name, amount, category, accountId});
     persistPlans(); renderLedger();
     if(!ep) document.getElementById('planName')?.focus();
     return true;
@@ -166,7 +169,7 @@ function planAct(e){
   if(act==='planEdit'){ editingPlanId = p.id; renderLedger(); document.getElementById('planAmt')?.focus(); return true; }
   if(act==='planDel'){ if(editingPlanId===p.id) editingPlanId = null; removeWithUndo(()=>plans, p.id, persistPlans, renderLedger, '这条计划'); return true; }
   if(act==='planPay'){
-    const txn = {id:uid(), type:'expense', amount:p.amount, category:p.category, note:p.name, date:todayStr()};
+    const txn = {id:uid(), type:'expense', amount:p.amount, category:p.category, note:p.name, date:todayStr(), accountId:p.accountId};
     txns.unshift(txn); p.txnId = txn.id;
     persistTxns(); persistPlans(); renderLedger();
     toast(`已记账 RM ${fmtMoney(p.amount)}`, ()=>planUndo(p));
@@ -378,8 +381,7 @@ function renderLedger(){
       : (accounts.length?`
       <div class="row" style="margin-top:10px;">
         <select id="accountSelect">
-          <option value="">不选账户</option>
-          ${accounts.map(a=>`<option value="${a.id}">${a.icon} ${escapeHtml(a.name)}</option>`).join('')}
+          ${accountOptions()}
         </select>
       </div>`:'')}
       ${ledgerType==='expense'?`
@@ -405,7 +407,7 @@ function renderLedger(){
         return `
         <div class="row" style="justify-content:space-between;font-size:12px;padding:3px 0;gap:8px;${r.times && done>=r.times?'opacity:.55;':''}">
           <span style="color:var(--ink-soft);">每月 ${r.day} 日 · ${escapeHtml(r.category)}${r.note?` · ${escapeHtml(r.note)}`:''}${r.times?` · <b>${done>=r.times?'已付清':`已记 ${done}/${r.times} 期`}</b>`:''}</span>
-          <span class="mono" style="color:${typeColor(r.type)};flex-shrink:0;">${typeSign(r.type)}${fmtMoney(r.amount)}
+          <span class="mono" style="color:${typeColor(r.type)};flex-shrink:0;">${accounts.length?`<select data-recacc="${r.id}" aria-label="账户" title="从哪个账户记,只影响以后自动记的" style="max-width:104px;border:1px solid var(--line);border-radius:8px;padding:3px;font-size:12px;background:var(--soft);color:inherit;color:var(--ink-soft);">${accountOptions(r.accountId)}</select> `:''}${typeSign(r.type)}${fmtMoney(r.amount)}
             <button data-rmrec="${r.id}" title="停止这条定期(已记的账不受影响)" style="color:var(--faint);padding:2px 6px;">✕</button>
           </span>
         </div>`;}).join('')}
@@ -479,6 +481,10 @@ function renderLedger(){
   el.querySelector('#recList')?.addEventListener('click', e=>{
     const id = e.target.dataset.rmrec;
     if(id) removeWithUndo(()=>recurring, id, persistRecurring, renderLedger, '定期账单');
+  });
+  el.querySelector('#recList')?.addEventListener('change', e=>{
+    const r = recurring.find(x=>x.id===e.target.dataset.recacc);
+    if(r){ r.accountId = e.target.value||undefined; persistRecurring(); toast('以后自动记的会用这个账户'); }
   });
   el.querySelector('#amountInput').addEventListener('input', e=>{ e.target.value = e.target.value.replace(/[^0-9.]/g,''); });
   el.querySelector('#noteInput').addEventListener('input', updatePriceHint);

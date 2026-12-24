@@ -50,6 +50,11 @@ function device(cloud, seed = {}, loggedIn = true){ // seed 也可以直接给�
     await pc2.open(); await ph2.sync();
     assert.equal(pc2.get('txns[0].amount'), 750); assert.equal(ph2.get('txns[0].amount'), 750, '改过的定期账被还原');
   }
+  { // 自动记的账要记到定期账的账户;金额认得逗号
+    const d = device({}, {'shiji-recurring': [{...rule, accountId: 'mbb'}], 'shiji-transactions': []}, false); await d.open();
+    assert.equal(d.get('txns[0].accountId'), 'mbb');
+    assert.deepEqual(d.get("['1,200','RM 1,200.50','35','',null].map(parseAmount)"), [1200, 1200.5, 35, null, null]);
+  }
   { // 断网打开不补记,联网后补;没登录照旧直接补
     const d = device({}, {'shiji-recurring': [rule], 'shiji-transactions': []}); d.online = false;
     await d.open(); assert.equal(d.get('txns').length, 0); d.online = true; await d.sync(); assert.equal(d.get('txns').length, 1);
