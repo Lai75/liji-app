@@ -53,6 +53,31 @@ async function pushKey(key){
 const REC_KEYS = ['shiji-tasks','shiji-transactions','shiji-habits','shiji-gadgets','shiji-accounts','shiji-recurring','shiji-price-items','shiji-plans'];
 const TOMB_TTL = 90*86400000; // 墓碑留 90 天,防止老设备把删掉的记录同步回来
 const stripU = r => JSON.stringify({...r, u:0});
+const alive = r => !(r && r.del) || Date.now()-(r.u||0) < TOMB_TTL;
+/* 习惯打卡要按日期合并:手机打了昨天、电脑打了今天,两边都要留。
+   cu 记每个日期最后改动的时间('checkins|2026-12-25' -> ms),取消打卡也算一次改动 */
+const DAY_FIELDS = ['checkins','notes'];
+function stampDays(r, o, now){
+  const cu = {...(o.cu||{}), ...(r.cu||{})};
+  for(const f of DAY_FIELDS){
+    const a = o[f]||{}, b = r[f]||{};
+    for(const d of new Set([...Object.keys(a),...Object.keys(b)])) if(JSON.stringify(a[d])!==JSON.stringify(b[d])) cu[f+'|'+d] = now;
+  }
+  for(const k in cu) if(now-cu[k] >= TOMB_TTL) delete cu[k];
+  if(Object.keys(cu).length) r.cu = cu;
+}
+function mergeDays(win, lose){
+  if(win.del || lose.del || !(win.cu || lose.cu)) return win;
+  const out = {...win, cu:{...(win.cu||{})}};
+  for(const [k,t] of Object.entries(lose.cu||{})){
+    if(t <= (out.cu[k]||0)) continue;
+    const i = k.indexOf('|'), f = k.slice(0,i), d = k.slice(i+1);
+    out[f] = {...(out[f]||{})};
+    if(lose[f] && d in lose[f]) out[f][d] = lose[f][d]; else delete out[f][d];
+    out.cu[k] = t;
+  }
+  return out;
+}
 function stampRecords(key, value){
   const now = Date.now();
   let prev; try{ prev = JSON.parse(localStorage.getItem(key)); }catch(e){ prev = null; }
@@ -60,6 +85,7 @@ function stampRecords(key, value){
     const old = new Map((prev||[]).map(r=>[r.id,r]));
     for(const r of value){
       const o = old.get(r.id); old.delete(r.id);
+      if(key==='shiji-habits' && o && !o.del) stampDays(r, o, now);
       r.u = o && stripU(o)===stripU(r) ? (o.u||now) : now;
     }
     const tombs = [...old.values()].map(r=> r.del ? r : {id:r.id, del:1, u:now}).filter(r=> now-(r.u||0) < TOMB_TTL);
@@ -87,53 +113,68 @@ function mergeById(localArr, cloudArr, cloudNewer){
   const rest = new Map(other.map(r=>[r.id,r]));
   const out = base.map(r=>{
     const o = rest.get(r.id); rest.delete(r.id);
-    return o && (o.u||0)>(r.u||0) ? o : r;
+    return !o ? r : (o.u||0)>(r.u||0) ? mergeDays(o, r) : mergeDays(r, o);
   });
-  return [...out, ...rest.values()];
+  return [...out, ...rest.values()].filter(alive); // 过期墓碑两边一起清,不然本机清了又被云端带回来
 }
 function mergeByDate(local, cloud){
   const out = {...local};
   for(const [d,e] of Object.entries(cloud)) if(!out[d] || (e.u||0)>(out[d].u||0)) out[d] = e;
-  return out;
+  return Object.fromEntries(Object.entries(out).filter(([,e])=>alive(e)));
 }
+// 比内容不比字段顺序:云端存回来的 JSON 字段会重新排序,直接比字符串会以为一直有变化
+const canon = v => JSON.stringify(v, (k,x)=> x && typeof x==='object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a],[b])=>a<b?-1:1)) : x);
+let syncAgain = false;
 async function syncNow(){
   if(!session) return false;
-  if(syncing) return true; // 已有一次同步在跑,视作成功
+  if(syncing){ syncAgain = true; return true; } // 已有一次在跑:跑完再补一次,把这期间的改动带上
   syncing = true;
   try{
-    const rows = await sbRest('kv?select=key,value,updated_at');
-    const cloud = Object.fromEntries(rows.map(r=>[r.key,r]));
-    let pulled = false;
-    for(const key of SYNC_KEYS){
-      const c = cloud[key];
-      const cloudAt = c ? Date.parse(c.updated_at) : 0;
-      const localAt = syncMeta[key] || 0;
-      const raw = localStorage.getItem(key);
-      const isRec = REC_KEYS.includes(key) && c && Array.isArray(c.value);
-      const isJournal = key==='shiji-journal' && c && c.value && !Array.isArray(c.value);
-      if(raw!==null && (isRec || isJournal)){
-        const local = JSON.parse(raw);
-        const merged = isRec ? mergeById(local, c.value, cloudAt>localAt) : mergeByDate(local, c.value);
-        const mergedStr = JSON.stringify(merged);
-        if(mergedStr !== JSON.stringify(local)){ localStorage.setItem(key, mergedStr); pulled = true; }
-        if(mergedStr !== JSON.stringify(c.value)){ syncMeta[key] = Date.now(); await pushKey(key); }
-        else syncMeta[key] = Math.max(localAt, cloudAt);
-        dirty.delete(key);
-      }else if(c && cloudAt > localAt){ // 非记录型 key(budget/customCats)仍按 key 级后写覆盖
-        localStorage.setItem(key, JSON.stringify(c.value));
-        syncMeta[key] = cloudAt; dirty.delete(key); pulled = true;
-      }else if(raw!==null && (localAt > cloudAt || dirty.has(key))){
-        await pushKey(key); dirty.delete(key);
-      }
-    }
-    if(importWorkbenchWishes(cloud['station-wishes']?.value)) pulled = true; // 工作台想买清单搬家,只导一次
-    saveSyncState();
-    lastSyncAt = new Date();
-    if(pulled){ await loadAll(); applyRecurring(); setTab(activeTab); }
-    else if(activeTab==='overview') renderOverview();
+    do{ syncAgain = false; await syncOnce(); }while(syncAgain && session);
     return true;
   }catch(e){ console.warn('同步失败', e.message); lastSyncError = e.message; return false; }
   finally{ syncing = false; }
 }
+async function syncOnce(){
+  const rows = await sbRest('kv?select=key,value,updated_at');
+  const cloud = Object.fromEntries(rows.map(r=>[r.key,r]));
+  let pulled = false;
+  const toPush = [];
+  // 先一口气合并完并载入内存,中间不能 await:不然这时保存会拿旧内存当准,把刚拉到的记录当成「被删了」
+  for(const key of SYNC_KEYS){
+    const c = cloud[key];
+    const cloudAt = c ? Date.parse(c.updated_at) : 0;
+    const localAt = syncMeta[key] || 0;
+    const raw = localStorage.getItem(key);
+    const isRec = REC_KEYS.includes(key) && c && Array.isArray(c.value);
+    const isJournal = key==='shiji-journal' && c && c.value && !Array.isArray(c.value);
+    if(raw!==null && (isRec || isJournal)){
+      const local = JSON.parse(raw);
+      const merged = isRec ? mergeById(local, c.value, cloudAt>localAt) : mergeByDate(local, c.value);
+      const mergedStr = canon(merged);
+      if(mergedStr !== canon(local)){ localStorage.setItem(key, JSON.stringify(merged)); pulled = true; }
+      if(mergedStr !== canon(c.value)){ syncMeta[key] = Date.now(); toPush.push(key); }
+      else{ syncMeta[key] = Math.max(localAt, cloudAt); dirty.delete(key); }
+    }else if(c && cloudAt > localAt){ // 非记录型 key(budget/customCats)仍按 key 级后写覆盖
+      localStorage.setItem(key, JSON.stringify(c.value));
+      syncMeta[key] = cloudAt; dirty.delete(key); pulled = true;
+    }else if(raw!==null && (localAt > cloudAt || dirty.has(key))) toPush.push(key);
+  }
+  if(importWorkbenchWishes(cloud['station-wishes']?.value)) pulled = true; // 工作台想买清单搬家,只导一次
+  if(pulled) await loadAll();
+  const posted = applyRecurring(); // 看过云端才补定期账单,别的设备删过、改过的不会被补回来
+  if(pulled || posted) setTab(activeTab);
+  for(const key of toPush){
+    dirty.delete(key);
+    try{ await pushKey(key); }catch(e){ dirty.add(key); saveSyncState(); throw e; }
+  }
+  saveSyncState();
+  lastSyncAt = new Date();
+  if(activeTab==='overview' && !pulled && !posted) renderOverview();
+}
+// 补定期账单:登录了就交给同步(先拉云端再补),没登录直接补
+function catchUpRecurring(){ session ? syncNow() : applyRecurring(); }
+// 同一个浏览器开了两个页面:另一页存了就重新载入,免得这页拿旧数据覆盖
+window.addEventListener('storage', e=>{ if(SYNC_KEYS.includes(e.key)) loadAll().then(()=>setTab(activeTab)); });
 window.addEventListener('online', ()=>syncNow());
 setInterval(()=>{ if(document.visibilityState==='visible') syncNow(); }, 60000); // 页面开着也每分钟拉一次

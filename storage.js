@@ -126,7 +126,7 @@ async function saveKey(key,value){
   if(SYNC_KEYS.includes(key)){
     syncMeta[key] = Date.now();
     dirty.add(key); saveSyncState();
-    if(session) pushKey(key).then(()=>{ dirty.delete(key); saveSyncState(); }).catch(()=>{});
+    if(session) syncNow(); // 先拉再合并再推,不能直接拿本机整张表盖云端
   }
 }
 

@@ -20,7 +20,7 @@ function typeSign(t){ return t==='expense'?'-':t==='transfer'?'':'+'; }
    两台设备同月各补一笔时同步合并按 id 去重;去重集合读 localStorage 原始数据(含墓碑),
    手动删掉的那笔留有墓碑,不会被补回来 */
 function applyRecurring(){
-  if(!recurring.length) return;
+  if(!recurring.length) return 0;
   let raw; try{ raw = JSON.parse(localStorage.getItem('shiji-transactions')) || []; }catch(e){ raw = []; }
   const seen = new Set(raw.map(t=>t.id));
   const today = todayStr();
@@ -46,6 +46,7 @@ function applyRecurring(){
   }
   if(advanced) persistRecurring();
   if(added){ persistTxns(); toast(`⟳ 已自动记入 ${added} 笔定期账单`); }
+  return added;
 }
 
 function addRecurring(){
@@ -64,7 +65,7 @@ function addRecurring(){
   recurring.push(rec);
   persistRecurring();
   document.getElementById('amountInput').value=''; document.getElementById('noteInput').value='';
-  applyRecurring();
+  catchUpRecurring();
   renderLedger();
   toast(times ? `已设分期:每月 ${d} 日记一期,共 ${times} 期` : `已设定期:每月 ${d} 日自动记账`);
 }
